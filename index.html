@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="lv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fotoattēli Word dokumentā</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --text: #1c1f24; --muted: #6a7280;
+    --border: #d9dde3; --accent: #2b6cb0; --accent-text: #ffffff; --danger: #c53030;
+    --ok: #2f855a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #15171b; --card: #1f2228; --text: #e8eaed; --muted: #9aa1ab;
+            --border: #353a42; --accent: #5a9be0; --accent-text: #0d1117; --danger: #fc8181; --ok: #68d391; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 32px auto; padding: 0 16px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 24px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+          padding: 20px; margin-bottom: 16px; }
+  .card h2 { font-size: 1rem; margin: 0 0 12px; }
+  .drop { border: 2px dashed var(--border); border-radius: 8px; padding: 24px; text-align: center;
+          color: var(--muted); cursor: pointer; transition: border-color .15s, background .15s; }
+  .drop.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .drop strong { color: var(--text); }
+  input[type=file] { display: none; }
+  .docname { margin-top: 10px; font-weight: 600; word-break: break-all; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; margin-top: 14px; }
+  .thumb { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); }
+  .thumb img { width: 100%; height: 100px; object-fit: cover; display: block; }
+  .thumb .meta { padding: 6px; font-size: 12px; }
+  .thumb .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .thumb .btns { display: flex; gap: 4px; margin-top: 4px; }
+  .thumb button { flex: 1; padding: 2px 0; font-size: 12px; border: 1px solid var(--border);
+                  background: var(--card); color: var(--text); border-radius: 4px; cursor: pointer; }
+  .thumb button.rm { color: var(--danger); }
+  .opts label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  select { padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--text); }
+  .go { width: 100%; padding: 12px; font-size: 1rem; font-weight: 600; border: 0; border-radius: 8px;
+        background: var(--accent); color: var(--accent-text); cursor: pointer; }
+  .go:disabled { opacity: .45; cursor: not-allowed; }
+  #status { margin-top: 12px; min-height: 1.5em; }
+  #status.err { color: var(--danger); }
+  #status.ok { color: var(--ok); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Fotoattēlu pievienošana Word dokumentam</h1>
+  <p class="sub">Augšupielādējiet .docx failu un fotoattēlus. Fotoattēli tiek pievienoti dokumenta beigās, un jūs lejupielādējat jauno failu. Viss notiek jūsu pārlūkprogrammā – nekas netiek nosūtīts uz serveri.</p>
+
+  <section class="card">
+    <h2>1. Word dokuments (.docx)</h2>
+    <div class="drop" id="docDrop"><strong>Noklikšķiniet šeit vai ievelciet .docx failu</strong></div>
+    <input type="file" id="docInput" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+    <div class="docname" id="docName"></div>
+  </section>
+
+  <section class="card">
+    <h2>2. Fotoattēli</h2>
+    <div class="drop" id="imgDrop"><strong>Noklikšķiniet šeit vai ievelciet fotoattēlus</strong><br>JPG, PNG, GIF, WebP, BMP</div>
+    <input type="file" id="imgInput" accept="image/*" multiple>
+    <div class="grid" id="grid"></div>
+  </section>
+
+  <section class="card opts">
+    <h2>3. Iestatījumi</h2>
+    <label><input type="checkbox" id="optCaption"> Zem katra fotoattēla pievienot faila nosaukumu kā parakstu</label>
+    <label>Maksimālā fotoattēlu izšķirtspēja
+      <select id="optMax">
+        <option value="1600">1600 px (mazāks fails)</option>
+        <option value="2400" selected>2400 px (ieteicams)</option>
+        <option value="0">Oriģinālais izmērs</option>
+      </select>
+    </label>
+  </section>
+
+  <button class="go" id="goBtn" disabled>Pievienot fotoattēlus un lejupielādēt</button>
+  <div id="status"></div>
+</main>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  let docFile = null;
+  let photos = []; // { file, url }
+
+  // ---------- file pickers / drag and drop ----------
+  // Ignore files dropped outside the drop zones (otherwise the browser opens them in a new tab)
+  ['dragover', 'drop'].forEach(ev => window.addEventListener(ev, e => { e.preventDefault(); if (ev === 'dragover' && !e.target.closest?.('.drop')) e.dataTransfer.dropEffect = 'none'; }));
+
+  function wireDrop(dropEl, inputEl, onFiles) {
+    dropEl.addEventListener('click', () => inputEl.click());
+    inputEl.addEventListener('change', () => { onFiles([...inputEl.files]); inputEl.value = ''; });
+    ['dragenter', 'dragover'].forEach(ev => dropEl.addEventListener(ev, e => { e.preventDefault(); dropEl.classList.add('over'); }));
+    ['dragleave', 'drop'].forEach(ev => dropEl.addEventListener(ev, e => { e.preventDefault(); dropEl.classList.remove('over'); }));
+    dropEl.addEventListener('drop', e => onFiles([...e.dataTransfer.files]));
+  }
+
+  wireDrop($('docDrop'), $('docInput'), files => {
+    const f = files.find(f => /\.docx$/i.test(f.name));
+    if (!f) { setStatus('Lūdzu, izvēlieties .docx failu. Vecie .doc faili netiek atbalstīti – vispirms saglabājiet tos Word programmā kā .docx.', 'err'); return; }
+    docFile = f;
+    $('docName').textContent = f.name;
+    setStatus('');
+    refresh();
+  });
+
+  wireDrop($('imgDrop'), $('imgInput'), files => {
+    files.filter(f => f.type.startsWith('image/')).forEach(f => photos.push({ file: f, url: URL.createObjectURL(f) }));
+    refresh();
+  });
+
+  function refresh() {
+    const grid = $('grid');
+    grid.innerHTML = '';
+    photos.forEach((p, i) => {
+      const d = document.createElement('div');
+      d.className = 'thumb';
+      d.innerHTML = `<img alt=""><div class="meta"><div class="name"></div>
+        <div class="btns"><button data-a="up" title="Pārvietot uz priekšu">&#8592;</button>
+        <button data-a="down" title="Pārvietot atpakaļ">&#8594;</button>
+        <button data-a="rm" class="rm" title="Noņemt">&#10005;</button></div></div>`;
+      d.querySelector('img').src = p.url;
+      d.querySelector('.name').textContent = `${i + 1}. ${p.file.name}`;
+      d.querySelector('[data-a=up]').onclick = () => { if (i > 0) { [photos[i - 1], photos[i]] = [photos[i], photos[i - 1]]; refresh(); } };
+      d.querySelector('[data-a=down]').onclick = () => { if (i < photos.length - 1) { [photos[i + 1], photos[i]] = [photos[i], photos[i + 1]]; refresh(); } };
+      d.querySelector('[data-a=rm]').onclick = () => { URL.revokeObjectURL(p.url); photos.splice(i, 1); refresh(); };
+      grid.appendChild(d);
+    });
+    $('goBtn').disabled = !(docFile && photos.length);
+  }
+
+  function setStatus(msg, cls = '') { const s = $('status'); s.textContent = msg; s.className = cls; }
+
+  // ---------- image preparation ----------
+  // Re-draw each photo on a canvas: applies EXIF rotation (phone photos),
+  // converts WebP/BMP/etc. to formats Word supports, and optionally downsizes.
+  function loadImage(url) {
+    return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('Neizdevās nolasīt attēlu')); im.src = url; });
+  }
+
+  async function prepareImage(p, maxPx) {
+    const im = await loadImage(p.url);
+    let w = im.naturalWidth, h = im.naturalHeight;
+    if (maxPx && Math.max(w, h) > maxPx) { const s = maxPx / Math.max(w, h); w = Math.round(w * s); h = Math.round(h * s); }
+    const keepPng = p.file.type === 'image/png' || p.file.type === 'image/gif';
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!keepPng) { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); }
+    ctx.drawImage(im, 0, 0, w, h);
+    const type = keepPng ? 'image/png' : 'image/jpeg';
+    const blob = await new Promise(r => canvas.toBlob(r, type, 0.9));
+    return { data: new Uint8Array(await blob.arrayBuffer()), ext: keepPng ? 'png' : 'jpeg', w, h, name: p.file.name };
+  }
+
+  // ---------- docx editing ----------
+  const NS = {
+    wp: 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing',
+    a: 'http://schemas.openxmlformats.org/drawingml/2006/main',
+    pic: 'http://schemas.openxmlformats.org/drawingml/2006/picture',
+    r: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+  };
+  const xmlEsc = s => s.replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+  const attr = (tag, name, def) => { const m = tag && tag.match(new RegExp(`\\bw:${name}="(\\d+)"`)); return m ? +m[1] : def; };
+
+  async function appendPhotos(docxData, images, opts) {
+    const zip = await JSZip.loadAsync(docxData);
+
+    // Locate the main document part (normally word/document.xml)
+    const rootRels = await zip.file('_rels/.rels').async('string');
+    const mainTarget = (rootRels.match(/Target="\/?([^"]*)"[^>]*Type="[^"]*\/officeDocument"/) ||
+                        rootRels.match(/Type="[^"]*\/officeDocument"[^>]*Target="\/?([^"]*)"/) || [, 'word/document.xml'])[1];
+    const docPath = mainTarget;
+    const docDir = docPath.includes('/') ? docPath.slice(0, docPath.lastIndexOf('/') + 1) : '';
+    const relsPath = docDir + '_rels/' + docPath.slice(docDir.length) + '.rels';
+
+    let doc = await zip.file(docPath).async('string');
+    let rels = zip.file(relsPath) ? await zip.file(relsPath).async('string')
+      : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+    let ct = await zip.file('[Content_Types].xml').async('string');
+
+    // Usable page area from the final section properties (twips -> EMU: x635)
+    const bodyEnd = doc.lastIndexOf('</w:body>');
+    if (bodyEnd < 0) throw new Error('Šis neizskatās pēc derīga Word dokumenta.');
+    let insertAt = bodyEnd;
+    const sectStart = doc.lastIndexOf('<w:sectPr', bodyEnd);
+    let sect = '';
+    if (sectStart >= 0) {
+      const closeTag = doc.indexOf('</w:sectPr>', sectStart);
+      const sectEnd = closeTag >= 0 && closeTag < bodyEnd ? closeTag + 11 : doc.indexOf('/>', sectStart) + 2;
+      // Only treat it as the body-level sectPr if nothing but whitespace follows it
+      if (doc.slice(sectEnd, bodyEnd).trim() === '') { insertAt = sectStart; sect = doc.slice(sectStart, sectEnd); }
+    }
+    const pgSz = (sect.match(/<w:pgSz\b[^>]*>/) || [])[0];
+    const pgMar = (sect.match(/<w:pgMar\b[^>]*>/) || [])[0];
+    const contentW = (attr(pgSz, 'w', 12240) - attr(pgMar, 'left', 1440) - attr(pgMar, 'right', 1440)) * 635;
+    const contentH = (attr(pgSz, 'h', 15840) - attr(pgMar, 'top', 1440) - attr(pgMar, 'bottom', 1440)) * 635;
+
+    // Unique ids
+    let nextDocPr = Math.max(0, ...[...doc.matchAll(/docPr\b[^>]*\bid="(\d+)"/g)].map(m => +m[1])) + 1;
+    const relIds = new Set([...rels.matchAll(/\bId="([^"]+)"/g)].map(m => m[1]));
+    let relN = 1;
+    const newRelId = () => { while (relIds.has('rIdPhoto' + relN)) relN++; relIds.add('rIdPhoto' + relN); return 'rIdPhoto' + relN; };
+    const stamp = Date.now();
+
+    const newRels = [];
+    const exts = new Set();
+
+    // Store every image in the package and give it a relationship id
+    const items = images.map((img, i) => {
+      const media = `media/photo_${stamp}_${i + 1}.${img.ext}`;
+      zip.file(docDir + media, img.data);
+      exts.add(img.ext);
+      const rId = newRelId();
+      newRels.push(`<Relationship Id="${rId}" Type="${NS.r}/image" Target="${media}"/>`);
+      return { ...img, rId, land: img.w >= img.h };
+    });
+
+    // Build rows in the given order. A row is 6 units wide:
+    // landscape = 3 units (2 per row), portrait = 2 units (3 per row); they can mix.
+    const ROW_UNITS = 6;
+    const rows = [];
+    for (const it of items) {
+      it.units = it.land ? 3 : 2;
+      const last = rows[rows.length - 1];
+      if (last && last.units + it.units <= ROW_UNITS) { last.items.push(it); last.units += it.units; }
+      else rows.push({ units: it.units, items: [it] });
+    }
+
+    // Layout geometry: 3 rows per page
+    const ROWS_PER_PAGE = 3;
+    const SEP_TW = 20;                       // 1pt separator paragraph between row tables
+    const MARG_TW = 57;                      // ~1mm left/right padding inside each cell
+    const CAP_EMU = opts.caption ? 300 * 635 : 0;
+    const contentWTw = Math.floor(contentW / 635);
+    const rowH = Math.floor(((contentH - (ROWS_PER_PAGE + 1) * SEP_TW * 635) / ROWS_PER_PAGE - CAP_EMU) * 0.94);
+
+    const sep = pageBreak => `<w:p><w:pPr>${pageBreak ? '<w:pageBreakBefore/>' : ''}` +
+      `<w:spacing w:before="0" w:after="0" w:line="${SEP_TW}" w:lineRule="exact"/>` +
+      `<w:rPr><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr></w:pPr></w:p>`;
+    const noBorders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(b => `<w:${b} w:val="nil"/>`).join('');
+
+    let body = '';
+    rows.forEach((row, r) => {
+      body += sep(r % ROWS_PER_PAGE === 0); // first row of every page starts a new page
+      const unitTw = Math.floor(contentWTw / ROW_UNITS);
+      const widths = row.items.map(it => it.units * unitTw);
+      body += `<w:tbl><w:tblPr><w:tblW w:w="${widths.reduce((a, b) => a + b, 0)}" w:type="dxa"/><w:jc w:val="center"/>` +
+        `<w:tblBorders>${noBorders}</w:tblBorders><w:tblLayout w:type="fixed"/>` +
+        `<w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="${MARG_TW}" w:type="dxa"/>` +
+        `<w:bottom w:w="0" w:type="dxa"/><w:right w:w="${MARG_TW}" w:type="dxa"/></w:tblCellMar></w:tblPr>` +
+        `<w:tblGrid>${widths.map(w => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>` +
+        `<w:tr><w:trPr><w:cantSplit/></w:trPr>`;
+      row.items.forEach((it, c) => {
+        body += `<w:tc><w:tcPr><w:tcW w:w="${widths[c]}" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>` +
+          picture(it, (widths[c] - 2 * MARG_TW) * 635, rowH) + `</w:tc>`;
+      });
+      body += `</w:tr></w:tbl>`;
+    });
+    body += sep(false); // a document body must not end with a table
+
+    function picture(img, boxW, boxH) {
+      // Fit inside the cell box, keeping the aspect ratio
+      const s = Math.min(boxW / img.w, boxH / img.h);
+      const cx = Math.round(img.w * s), cy = Math.round(img.h * s);
+      const id = nextDocPr++;
+      const name = xmlEsc(img.name);
+      const rId = img.rId;
+      let out = `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:drawing>` +
+        `<wp:inline xmlns:wp="${NS.wp}" distT="0" distB="0" distL="0" distR="0">` +
+        `<wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>` +
+        `<wp:docPr id="${id}" name="Photo ${id}" descr="${name}"/>` +
+        `<wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="${NS.a}" noChangeAspect="1"/></wp:cNvGraphicFramePr>` +
+        `<a:graphic xmlns:a="${NS.a}"><a:graphicData uri="${NS.pic}">` +
+        `<pic:pic xmlns:pic="${NS.pic}">` +
+        `<pic:nvPicPr><pic:cNvPr id="${id}" name="${name}"/><pic:cNvPicPr/></pic:nvPicPr>` +
+        `<pic:blipFill><a:blip xmlns:r="${NS.r}" r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
+        `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>` +
+        `</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+
+
+      if (opts.caption) {
+        out += `<w:p><w:pPr><w:spacing w:before="40" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr>` +
+               `<w:r><w:rPr><w:i/><w:sz w:val="16"/></w:rPr><w:t xml:space="preserve">${name}</w:t></w:r></w:p>`;
+      }
+      return out;
+    }
+
+    doc = doc.slice(0, insertAt) + body + doc.slice(insertAt);
+    rels = rels.replace('</Relationships>', newRels.join('') + '</Relationships>');
+    for (const ext of exts) {
+      if (!new RegExp(`Extension="${ext}"`, 'i').test(ct)) {
+        ct = ct.replace('</Types>', `<Default Extension="${ext}" ContentType="image/${ext}"/></Types>`);
+      }
+    }
+
+    zip.file(docPath, doc);
+    zip.file(relsPath, rels);
+    zip.file('[Content_Types].xml', ct);
+    return zip.generateAsync({ type: 'blob', compression: 'DEFLATE',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+  }
+
+  // ---------- main button ----------
+  $('goBtn').addEventListener('click', async () => {
+    const btn = $('goBtn');
+    btn.disabled = true;
+    try {
+      const maxPx = +$('optMax').value;
+      const images = [];
+      for (let i = 0; i < photos.length; i++) {
+        setStatus(`Sagatavo fotoattēlu ${i + 1} no ${photos.length}…`);
+        images.push(await prepareImage(photos[i], maxPx));
+      }
+      setStatus('Veido dokumentu…');
+      const blob = await appendPhotos(await docFile.arrayBuffer(), images,
+        { caption: $('optCaption').checked });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = docFile.name.replace(/\.docx$/i, '') + '_ar_foto.docx';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      setStatus(`Gatavs! Pievienoti fotoattēli: ${images.length}. Lejupielādēts fails ${a.download}.`, 'ok');
+    } catch (e) {
+      console.error(e);
+      setStatus('Kļūda: ' + e.message, 'err');
+    } finally {
+      btn.disabled = !(docFile && photos.length);
+    }
+  });
+
+  window.__appendPhotos = appendPhotos; // exposed for testing
+})();
+</script>
+</body>
+</html>
